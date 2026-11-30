@@ -79,6 +79,9 @@ async function main() {
         if (optionId) values.push({ task_id: taskId, property_id: propertyId, option_id: optionId, project_id: 'p1' });
         await route.fulfill({ json: { success: true } });
       });
+      await page.route('**/api/tasks/dependency-summary?*', route => route.fulfill({ json: { success: true, data: {
+        dense6: { blocked: true, ready: false, blocking: false, hasPredecessors: true },
+      } } }));
       await page.route('**/fixture/tasks/*', async route => {
         const fail = failNext; failNext = false;
         await new Promise(resolve => setTimeout(resolve, taskWriteDelay));
@@ -138,6 +141,60 @@ async function main() {
       await page.getByRole('button', { name: 'Close Action', exact: true }).click(); checks++;
       await priority.focus(); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Escape');
       assert.equal(await priority.evaluate(element => document.activeElement === element), true); checks++;
+
+      // Real List grid: preserve scope/filter/sort, inline editing and permission boundaries.
+      if (width < 768) await page.getByRole('button', { name: 'Filters', exact: true }).click();
+      const stageFilter = page.getByRole('combobox', { name: 'Filter by stage', exact: true });
+      await stageFilter.click();
+      await page.getByRole('option', { name: 'Yapılacaklar', exact: true }).click();
+      const cardToggle = page.getByRole('button', { name: 'Card view', exact: true });
+      const tableToggle = page.getByRole('button', { name: 'Table view', exact: true });
+      await cardToggle.click();
+      const grid = page.locator('[data-list-grid]');
+      await grid.waitFor();
+      const cards = grid.locator('[data-list-card]');
+      assert.equal(await cards.count(), 9, 'Selected stage must contain only its nine Actions');
+      assert.equal(await cardToggle.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('table').count(), 0, 'Do not mount two copies of the same Actions');
+      await noOverflow('List grid with very long title');
+      const xPositions = await cards.evaluateAll(nodes => [...new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left)))]);
+      assert.ok(xPositions.length >= (width >= 768 ? 2 : 1), 'Cards use available width rather than one desktop column');
+      assert.equal(await page.evaluate(() => localStorage.getItem('axiom:operational-table:org:user:team:p1:layout')), 'grid');
+      const blockedCard = grid.locator('[data-list-card="dense6"]');
+      await blockedCard.locator('[data-dependency-blocked]').waitFor();
+      assert.equal(await blockedCard.getByRole('checkbox').isDisabled(), true);
+      await blockedCard.getByRole('combobox', { name: 'Stage for Dense Action 6', exact: true }).click();
+      assert.equal(await page.getByRole('option', { name: 'Kabul edildi', exact: true }).getAttribute('aria-disabled'), 'true');
+      await page.keyboard.press('Escape');
+      const search = page.getByRole('textbox', { name: 'Search actions and property values' });
+      await search.fill('Dense Action 2');
+      assert.equal(await cards.count(), 1);
+      assert.equal(await cards.first().getAttribute('data-list-card'), 'dense2');
+      await tableToggle.click();
+      assert.equal(await page.locator('tbody tr').count(), 1, 'Table must preserve grid filter and search');
+      await cardToggle.click();
+      assert.equal(await cards.count(), 1);
+      await search.fill('');
+      const openCard = grid.locator('[data-list-card="a"]');
+      const gridPriority = openCard.getByRole('combobox', { name: 'Priority for Open Action', exact: true });
+      await gridPriority.click();
+      await page.getByRole('option', { name: 'High', exact: true }).click();
+      await page.waitForFunction(() => window.qa.tasks.find(task => task.id === 'a').priority === 'high');
+      await gridPriority.click();
+      await page.getByRole('option', { name: 'Low', exact: true }).click();
+      await page.waitForFunction(() => window.qa.tasks.find(task => task.id === 'a').priority === 'low');
+      await page.evaluate(() => window.qa.setViewer(true));
+      await gridPriority.waitFor();
+      assert.equal(await gridPriority.isDisabled(), true);
+      assert.equal(await openCard.getByRole('checkbox').isDisabled(), true);
+      await openCard.getByRole('button', { name: 'Open Action', exact: true }).click();
+      await page.getByRole('button', { name: 'Close Action', exact: true }).click();
+      await page.evaluate(() => window.qa.setViewer(false));
+      await page.screenshot({ path: path.join(output, 'board-list-grid-' + width + '.png'), fullPage: true });
+      await stageFilter.click(); await page.getByRole('option', { name: 'All stages', exact: true }).click();
+      await tableToggle.click();
+      assert.equal(await page.evaluate(() => localStorage.getItem('axiom:operational-table:org:user:team:p1:layout')), 'table');
+      checks += 17;
       await page.getByRole('button', { name: 'Board fixture' }).click();
       try {
         await page.getByRole('button', { name: 'Move or edit Open Action', exact: true }).waitFor({ timeout: 12000 });
