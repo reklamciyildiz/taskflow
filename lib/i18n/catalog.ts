@@ -1,6 +1,18 @@
 import {interpolateText,type AppLocale,type TranslationVariables} from '@/lib/i18n/app-locale';
 /** Source keys are English UI copy, never user-generated fields. */
 export const trCatalog:Readonly<Record<string,string>> = {
+  // Compact List View layout and inline controls.
+  "View layout": "Görünüm düzeni",
+  "Table view": "Tablo görünümü",
+  "Stage for {title}": "{title} aşaması",
+  "Assignee for {title}": "{title} sorumlusu",
+  "Unresolved ({stage})": "Çözümlenemeyen ({stage})",
+  "{name} for {title}": "{title} için {name}",
+  "(archived)": "(arşivlendi)",
+  "Property could not be updated": "Özellik güncellenemedi",
+  "Action could not be updated. Your previous value was restored.": "Görev güncellenemedi. Önceki değer geri yüklendi.",
+  "Sort ascending": "Artan sırala",
+  "Sort descending": "Azalan sırala",
   // Android/mobile Connected Notes parity — share one catalog with the web app.
   "Linked notes: {count}": "Bağlı notlar: {count}",
   "Link note to checklist item": "Kontrol listesi maddesine not bağla",
