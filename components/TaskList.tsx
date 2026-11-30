@@ -12,6 +12,8 @@ import {
   Columns3,
   Filter,
   Layers,
+  LayoutGrid,
+  List,
   MoreHorizontal,
   RotateCcw,
   Search,
@@ -85,16 +87,18 @@ function InlineSelect({
   label,
   onValueChange,
   children,
+  compact = false,
 }: {
   value: string;
   disabled?: boolean;
   label: string;
   onValueChange: (value: string) => void;
   children: ReactNode;
+  compact?: boolean;
 }) {
   return (
     <Select value={value} disabled={disabled} onValueChange={onValueChange}>
-      <SelectTrigger aria-label={label} className="h-11 min-w-0 md:h-8 md:min-w-[128px] border-transparent bg-transparent px-2 text-xs hover:border-border/70 hover:bg-muted/40 disabled:opacity-100 disabled:text-muted-foreground">
+      <SelectTrigger aria-label={label} className={cn("h-11 min-w-0 md:h-8 border-transparent bg-transparent px-2 text-xs hover:border-border/70 hover:bg-muted/40 disabled:opacity-100 disabled:text-muted-foreground [&>span]:truncate", compact ? "w-full" : "md:min-w-[128px]")}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>{children}</SelectContent>
@@ -192,6 +196,7 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
   const [filters, setFilters] = useState<OperationalTableFilters>(emptyFilters);
   const [sort, setSort] = useState<OperationalSort>({ field: 'schedule', direction: 'asc' });
   const [visibleColumns, setVisibleColumns] = useState<ColumnId[]>(mobileCompact ? ['stage', 'priority', 'schedule'] : [...NATIVE_COLUMNS]);
+  const [layoutPreference, setLayoutPreference] = useState<{ key: string; layout: 'table' | 'grid' }>({ key: '', layout: 'table' });
   const [pendingFields, setPendingFields] = useState<Set<string>>(() => new Set());
   const pendingRef = useRef(new Set<string>());
   const [expandedRows, setExpandedRows] = useState<Set<string>>(() => new Set());
@@ -209,6 +214,19 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
   );
   const propertySignature = activeProperties.map((property) => property.id).join(',');
   const preferenceKey = tablePreferenceKey(organizationId, currentUser?.id, currentTeam?.id, processId);
+  const layoutKey = preferenceKey ? `${preferenceKey}:layout` : '';
+  const layout = layoutPreference.key === layoutKey ? layoutPreference.layout : 'table';
+  useEffect(() => {
+    let saved: 'table' | 'grid' = 'table';
+    try { if (layoutKey && window.localStorage.getItem(layoutKey) === 'grid') saved = 'grid'; } catch { /* optional storage */ }
+    setLayoutPreference({ key: layoutKey, layout: saved });
+  }, [layoutKey]);
+  const changeLayout = (next: 'table' | 'grid') => {
+    setLayoutPreference({ key: layoutKey, layout: next });
+    if (layoutKey) {
+      try { window.localStorage.setItem(layoutKey, next); } catch { /* optional storage */ }
+    }
+  };
 
   useEffect(() => {
     setSearchQuery('');
@@ -292,7 +310,7 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
     setPendingFields((current) => new Set(current).add(key));
     try {
       const ok = await updateTask(task.id, changes);
-      if (!ok) toast.error('Action could not be updated. Your previous value was restored.');
+      if (!ok) toast.error(t('Action could not be updated. Your previous value was restored.'));
     } finally {
       pendingRef.current.delete(key);
       setPendingFields((current) => {
@@ -326,11 +344,48 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
     return propertyForColumn(column)?.name ?? t('Property');
   };
 
+  // Both layouts render the same authorized controls and the same filtered dataset.
+  const renderField = (task: Task, column: ColumnId, compact = false) => {
+    const canEdit = canEditTask(task.createdBy, task.assigneeId);
+    const terminal = isTerminalBoardColumn(task.status, boardColumns);
+    const taskSelections = selections.get(task.id);
+    if (column === 'stage') return <InlineSelect compact={compact} label={t('Stage for {title}',{title:task.title})} value={task.status} disabled={!canEdit || isPending(task.id, 'status')} onValueChange={(status) => void mutateTaskField(task, 'status', { status })}>{!boardColumns.some((stage) => stage.id === task.status) && <SelectItem value={task.status}>{t('Unresolved ({stage})',{stage:task.status})}</SelectItem>}{boardColumns.map((stage) => <SelectItem key={stage.id} value={stage.id} disabled={isTerminalBoardColumn(stage.id, boardColumns) && (!canCompleteTask(task.assigneeId) || Boolean(dependencySummary.items[task.id]?.blocked && !terminal))}>{stage.title}</SelectItem>)}</InlineSelect>;
+    if (column === 'priority') return <InlineSelect compact={compact} label={t("Priority for {title}",{title:task.title})} value={task.priority} disabled={!canEdit || isPending(task.id, 'priority')} onValueChange={(priority) => void mutateTaskField(task, 'priority', { priority: priority as TaskPriority })}>{Object.entries(priorityConfig).map(([value, config]) => <SelectItem key={value} value={value}>{t(config.label)}</SelectItem>)}</InlineSelect>;
+    if (column === 'assignee') return <InlineSelect compact={compact} label={t('Assignee for {title}',{title:task.title})} value={task.assigneeId ?? UNASSIGNED_FILTER} disabled={!canEdit || isPending(task.id, 'assignee')} onValueChange={(assigneeId) => void mutateTaskField(task, 'assignee', { assigneeId: assigneeId === UNASSIGNED_FILTER ? null : assigneeId })}><SelectItem value={UNASSIGNED_FILTER}><AppT text="Unassigned"/></SelectItem>{currentTeam?.members.map((member) => <SelectItem key={member.id} value={member.id}>{member.name}</SelectItem>)}</InlineSelect>;
+    if (column === 'schedule') return <ScheduleCell task={task} disabled={!canEdit} />;
+    if (column === 'client') return <span className="block truncate px-2 py-2 text-xs text-muted-foreground" title={task.customerName ?? undefined}>{task.customerName ?? '—'}</span>;
+    const property = propertyForColumn(column);
+    if (!property) return null;
+    const selected = taskSelections?.get(property.id) ?? UNASSIGNED_FILTER;
+    const options = properties.data?.options.filter((option) => option.property_id === property.id && (!option.archived_at || option.id === selected)) ?? [];
+    return <InlineSelect compact={compact} label={t('{name} for {title}',{name:property.name,title:task.title})} value={selected} disabled={!canEdit || properties.isValuePending(task.id, property.id)} onValueChange={(optionId) => { void properties.setValue(task.id, property.id, optionId === UNASSIGNED_FILTER ? null : optionId).catch((error) => toast.error(error instanceof Error ? error.message : t('Property could not be updated'))); }}><SelectItem value={UNASSIGNED_FILTER}><AppT text="Unassigned"/></SelectItem>{options.map((option) => <SelectItem key={option.id} value={option.id} disabled={!!option.archived_at}><span className="inline-flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${PROPERTY_COLOR_CLASSES[option.color]}`} />{option.label}{option.archived_at ? ' '+t('(archived)') : ''}</span></SelectItem>)}</InlineSelect>;
+  };
+
+  const renderCompletion = (task: Task) => (
+    <CompletionControl task={task} columns={boardColumns}
+      blocked={dependencySummary.items[task.id]?.blocked}
+      disabled={!canCompleteTask(task.assigneeId) || isPending(task.id, 'status')}
+      onChange={status => void mutateTaskField(task, 'status', { status })} />
+  );
+  const renderMenu = (task: Task, compact = false) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className={cn("h-11 w-11 md:h-8 md:w-8", !compact && "opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100")} aria-label={t("Actions for {title}",{title:task.title})}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => openTaskEditor(task.id)}><AppT text="Open Action"/></DropdownMenuItem>{canDeleteTask(task.createdBy) && <DropdownMenuItem className="text-destructive" onSelect={() => void deleteTask(task.id)}><AppT text="Delete"/></DropdownMenuItem>}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+  const primaryColumns = visibleColumns.filter(column => ['stage', 'priority', 'assignee', 'schedule'].includes(column));
+  const secondaryColumns = visibleColumns.filter(column => !['stage', 'priority', 'assignee', 'schedule'].includes(column));
+  const toggleDetails = (taskId: string) => setExpandedRows(current => {
+    const next = new Set(current);
+    if (next.has(taskId)) next.delete(taskId); else next.add(taskId);
+    return next;
+  });
+
   return (
     <div className="h-full min-w-0 max-w-full space-y-3 md:space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-foreground">{t(mobileCompact ? 'List View' : 'Action table')}</h1>
+          <h1 className="text-xl md:text-2xl font-bold text-foreground">{t('List View')}</h1>
           <p className="mt-1 hidden md:block text-sm text-muted-foreground">
             {t('Edit operational metadata inline in {name}',{name:boardProject?.name ?? t('Inbox')})}
           </p>
@@ -406,9 +461,13 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
                 {activeProperties.map((property) => <SelectItem key={property.id} value={`property:${property.id}`}>{t('Sort by {name}',{name:property.name})}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSort((current) => ({ ...current, direction: current.direction === 'asc' ? 'desc' : 'asc' }))} aria-label={`Sort ${sort.direction === 'asc' ? 'descending' : 'ascending'}`}>
+            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => setSort((current) => ({ ...current, direction: current.direction === 'asc' ? 'desc' : 'asc' }))} aria-label={t(sort.direction === 'asc' ? 'Sort descending' : 'Sort ascending')}>
               {sort.direction === 'asc' ? <ArrowDownAZ className="h-4 w-4" /> : <ArrowUpAZ className="h-4 w-4" />}
             </Button>
+            <div role="group" aria-label={t("View layout")} className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border/65 bg-muted/30 p-0.5" data-list-layout-switch>
+              <Button type="button" size="sm" variant={layout === "table" ? "secondary" : "ghost"} aria-pressed={layout === "table"} aria-label={t("Table view")} onClick={() => changeLayout("table")} className="h-8 gap-1.5 rounded-md px-2.5 text-xs"><List className="h-3.5 w-3.5" aria-hidden />{t("Table")}</Button>
+              <Button type="button" size="sm" variant={layout === "grid" ? "secondary" : "ghost"} aria-pressed={layout === "grid"} aria-label={t("Card view")} onClick={() => changeLayout("grid")} className="h-8 gap-1.5 rounded-md px-2.5 text-xs"><LayoutGrid className="h-3.5 w-3.5" aria-hidden />{t("Grid")}</Button>
+            </div>
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs"><Columns3 className="h-3.5 w-3.5" /><AppT text="Columns"/></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end" sideOffset={8} className="max-h-[min(52dvh,20rem)] w-56 max-w-[calc(100vw-2rem)] overflow-y-auto">
@@ -428,8 +487,44 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
         {properties.error && <p className="mt-2 text-xs text-destructive"><AppT text="Properties could not be loaded."/><button className="underline" onClick={() => void properties.reload()}><AppT text="Retry"/></button></p>}
       </div>
 
-      <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-border/60 bg-card/30 shadow-sm">
-        <Table className="block md:table md:min-w-[760px]">
+      <div className={cn("min-w-0 max-w-full", (layout === 'table' || filteredTasks.length === 0) && "overflow-hidden rounded-xl border border-border/60 bg-card/30 shadow-sm")}>
+        {layout === 'grid' && filteredTasks.length > 0 ? (
+          <div data-list-grid className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,248px),1fr))] items-start gap-2.5 md:gap-3">
+            {filteredTasks.map(task => {
+              const terminal = isTerminalBoardColumn(task.status, boardColumns);
+              const expanded = expandedRows.has(task.id);
+              return (
+                <article key={task.id} data-list-card={task.id} className="group min-w-0 overflow-hidden rounded-xl border border-border/65 bg-card/90 shadow-sm transition-colors hover:border-primary/30 focus-within:border-primary/40">
+                  <div className="flex min-w-0 items-start gap-1 px-2 pt-2 md:gap-2 md:px-3">
+                    <div className="shrink-0">{renderCompletion(task)}</div>
+                    <button type="button" onClick={() => openTaskEditor(task.id)} title={task.title} className={cn("min-h-11 min-w-0 flex-1 break-all py-1 text-left text-sm font-semibold leading-snug hover:text-primary focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8", terminal && "line-through text-muted-foreground")}>
+                      <span className="line-clamp-2">{task.title}</span>
+                    </button>
+                    <div className="shrink-0">{renderMenu(task, true)}</div>
+                  </div>
+                  {(dependencySummary.items[task.id]?.blocked || dependencySummary.items[task.id]?.ready || dependencySummary.items[task.id]?.blocking) && <div className="px-3 pb-2"><DependencyStatusBadge flags={dependencySummary.items[task.id]} compact /></div>}
+                  {primaryColumns.length > 0 && <div className="grid min-w-0 grid-cols-2 gap-x-1 gap-y-0.5 border-t border-border/40 px-2 py-1.5 md:px-3">
+                    {primaryColumns.map(column => <div key={column} className="min-w-0">
+                      <div className="truncate px-2 pt-0.5 text-[10px] font-medium text-muted-foreground">{headerLabel(column)}</div>
+                      {renderField(task, column, true)}
+                    </div>)}
+                  </div>}
+                  {secondaryColumns.length > 0 && <>
+                    {expanded && <div className="grid min-w-0 grid-cols-2 gap-x-1 gap-y-1 border-t border-border/40 px-2 py-1.5 md:px-3">
+                      {secondaryColumns.map(column => <div key={column} className="min-w-0">
+                        <div className="truncate px-2 text-[10px] font-medium text-muted-foreground" title={headerLabel(column)}>{headerLabel(column)}</div>
+                        {renderField(task, column, true)}
+                      </div>)}
+                    </div>}
+                    <button type="button" className="flex min-h-11 w-full items-center justify-between border-t border-border/40 px-3 text-left text-xs text-muted-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:min-h-8" aria-expanded={expanded} aria-label={t("More details for {title}",{title:task.title})} onClick={() => toggleDetails(task.id)}>
+                      <span>{t(expanded ? 'Less details' : 'More details')}</span><span className="tabular-nums">{expanded ? '−' : '+' + secondaryColumns.length}</span>
+                    </button>
+                  </>}
+                </article>
+              );
+            })}
+          </div>
+        ) : layout === 'table' ? <Table className="block md:table md:min-w-[760px]">
           <TableHeader className="hidden md:table-header-group bg-muted/30">
             <TableRow className="hover:bg-muted/30">
               <TableHead className="w-10 px-3" />
@@ -440,16 +535,11 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
           </TableHeader>
           <TableBody className="block md:table-row-group">
             {filteredTasks.map((task) => {
-              const canEdit = canEditTask(task.createdBy, task.assigneeId);
               const terminal = isTerminalBoardColumn(task.status, boardColumns);
-              const taskSelections = selections.get(task.id);
               return (
                 <TableRow key={task.id} className="group relative grid grid-cols-2 gap-x-1 p-2 md:table-row md:p-0">
                   <TableCell className="absolute left-2 top-2 flex h-11 w-9 items-center justify-center p-0 md:static md:table-cell md:h-auto md:w-auto md:px-3 md:py-2">
-                    <CompletionControl task={task} columns={boardColumns}
-                      blocked={dependencySummary.items[task.id]?.blocked}
-                      disabled={!canCompleteTask(task.assigneeId) || isPending(task.id, 'status')}
-                      onChange={status => void mutateTaskField(task, 'status', { status })} />
+                    {renderCompletion(task)}
                   </TableCell>
                   <TableCell className="col-span-2 min-w-0 py-2 pl-10 pr-11 md:px-3">
                     <button type="button" className={cn('min-h-[28px] w-full break-words text-left text-sm font-medium line-clamp-3 hover:text-primary hover:underline md:line-clamp-none md:max-w-[360px] md:truncate', terminal && 'line-through text-muted-foreground')} onClick={() => openTaskEditor(task.id)} title={task.title}>{task.title}</button>
@@ -459,22 +549,10 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
                     const cellClass = cn('min-w-0 px-2 py-1 md:table-cell md:py-1.5 before:block before:text-[10px] before:text-muted-foreground before:content-[attr(data-label)] md:before:hidden',
                       ['stage', 'priority', 'schedule'].includes(column) ? 'block' : 'col-span-2',
                       !['stage', 'priority', 'schedule'].includes(column) && !expandedRows.has(task.id) ? 'hidden' : 'block');
-                    if (column === 'stage') return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}><InlineSelect label={`Stage for ${task.title}`} value={task.status} disabled={!canEdit || isPending(task.id, 'status')} onValueChange={(status) => void mutateTaskField(task, 'status', { status })}>{!boardColumns.some((stage) => stage.id === task.status) && <SelectItem value={task.status}>Unresolved ({task.status})</SelectItem>}{boardColumns.map((stage) => <SelectItem key={stage.id} value={stage.id} disabled={isTerminalBoardColumn(stage.id, boardColumns) && (!canCompleteTask(task.assigneeId) || Boolean(dependencySummary.items[task.id]?.blocked && !terminal))}>{stage.title}</SelectItem>)}</InlineSelect></TableCell>;
-                    if (column === 'priority') return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}><InlineSelect label={t("Priority for {title}",{title:task.title})} value={task.priority} disabled={!canEdit || isPending(task.id, 'priority')} onValueChange={(priority) => void mutateTaskField(task, 'priority', { priority: priority as TaskPriority })}>{Object.entries(priorityConfig).map(([value, config]) => <SelectItem key={value} value={value}>{t(config.label)}</SelectItem>)}</InlineSelect></TableCell>;
-                    if (column === 'assignee') return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}><InlineSelect label={`Assignee for ${task.title}`} value={task.assigneeId ?? UNASSIGNED_FILTER} disabled={!canEdit || isPending(task.id, 'assignee')} onValueChange={(assigneeId) => void mutateTaskField(task, 'assignee', { assigneeId: assigneeId === UNASSIGNED_FILTER ? null : assigneeId })}><SelectItem value={UNASSIGNED_FILTER}><AppT text="Unassigned"/></SelectItem>{currentTeam?.members.map((member) => <SelectItem key={member.id} value={member.id}>{member.name}</SelectItem>)}</InlineSelect></TableCell>;
-                    if (column === 'schedule') return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}><ScheduleCell task={task} disabled={!canEdit} /></TableCell>;
-                    if (column === 'client') return <TableCell key={column} data-label={headerLabel(column)} className={cn(cellClass, "text-xs text-muted-foreground break-words")}>{task.customerName ?? '—'}</TableCell>;
-                    const property = propertyForColumn(column);
-                    if (!property) return null;
-                    const selected = taskSelections?.get(property.id) ?? UNASSIGNED_FILTER;
-                    const options = properties.data?.options.filter((option) => option.property_id === property.id && (!option.archived_at || option.id === selected)) ?? [];
-                    return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}><InlineSelect label={`${property.name} for ${task.title}`} value={selected} disabled={!canEdit || properties.isValuePending(task.id, property.id)} onValueChange={(optionId) => { void properties.setValue(task.id, property.id, optionId === UNASSIGNED_FILTER ? null : optionId).catch((error) => toast.error(error instanceof Error ? error.message : 'Property could not be updated')); }}><SelectItem value={UNASSIGNED_FILTER}><AppT text="Unassigned"/></SelectItem>{options.map((option) => <SelectItem key={option.id} value={option.id} disabled={!!option.archived_at}><span className="inline-flex items-center gap-2"><span className={`h-2 w-2 rounded-full ${PROPERTY_COLOR_CLASSES[option.color]}`} />{option.label}{option.archived_at ? ' (archived)' : ''}</span></SelectItem>)}</InlineSelect></TableCell>;
+                    return <TableCell key={column} data-label={headerLabel(column)} className={cellClass}>{renderField(task, column)}</TableCell>;
                   })}
                   <TableCell className="absolute right-2 top-2 p-0 md:static md:px-2 md:py-1.5">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-11 w-11 md:h-8 md:w-8 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100" aria-label={t("Actions for {title}",{title:task.title})}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
-                      <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => openTaskEditor(task.id)}><AppT text="Open Action"/></DropdownMenuItem>{canDeleteTask(task.createdBy) && <DropdownMenuItem className="text-destructive" onSelect={() => void deleteTask(task.id)}><AppT text="Delete"/></DropdownMenuItem>}</DropdownMenuContent>
-                    </DropdownMenu>
+                    {renderMenu(task)}
                   </TableCell>
                   {visibleColumns.some(column => !['stage', 'priority', 'schedule'].includes(column)) && <TableCell className="self-end p-0 md:hidden">
                     <button type="button" className="min-h-[44px] w-full rounded px-2 text-left text-xs text-muted-foreground hover:bg-muted" aria-expanded={expandedRows.has(task.id)} aria-label={t("More details for {title}",{title:task.title})} onClick={() => setExpandedRows(current => { const next = new Set(current); if (next.has(task.id)) next.delete(task.id); else next.add(task.id); return next; })}>{t(expandedRows.has(task.id) ? 'Less details' : 'More details')}</button>
@@ -483,10 +561,10 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
               );
             })}
           </TableBody>
-        </Table>
+        </Table> : null}
         {filteredTasks.length === 0 && (
           <div className="px-6 py-14 text-center">
-            {loading ? <p className="animate-pulse text-sm text-muted-foreground"><AppT text="Loading actions…"/></p> : <><CheckCircle2 className="mx-auto mb-3 h-9 w-9 text-muted-foreground/60" /><h3 className="text-sm font-medium"><AppT text="No actions found"/></h3><p className="mt-1 text-xs text-muted-foreground">{t(searchQuery || hasOperationalFilters(filters) ? 'Try adjusting your search or filters.' : 'This process has no Actions yet.')}</p></>}
+            {loading ? <p className="animate-pulse text-sm text-muted-foreground"><AppT text="Loading actions…"/></p> : <><CheckCircle2 className="mx-auto mb-3 h-9 w-9 text-muted-foreground/60" /><h3 className="text-sm font-medium"><AppT text="No actions found"/></h3><p className="mt-1 text-xs text-muted-foreground">{t(searchQuery || hasOperationalFilters(filters) || dependencyFilter !== 'all' ? 'Try adjusting your search or filters.' : 'This process has no Actions yet.')}</p></>}
           </div>
         )}
       </div>
