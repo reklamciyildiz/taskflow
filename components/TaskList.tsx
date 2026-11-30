@@ -497,7 +497,7 @@ export function TaskList({ allowProcessAdministration = true, mobileCompact = fa
                 <article key={task.id} data-list-card={task.id} className="group min-w-0 overflow-hidden rounded-xl border border-border/65 bg-card/90 shadow-sm transition-colors hover:border-primary/30 focus-within:border-primary/40">
                   <div className="flex min-w-0 items-start gap-1 px-2 pt-2 md:gap-2 md:px-3">
                     <div className="shrink-0">{renderCompletion(task)}</div>
-                    <button type="button" onClick={() => openTaskEditor(task.id)} title={task.title} className={cn("min-h-11 min-w-0 flex-1 break-all py-1 text-left text-sm font-semibold leading-snug hover:text-primary focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-8", terminal && "line-through text-muted-foreground")}>
+                    <button type="button" onClick={() => openTaskEditor(task.id)} title={task.title} className={cn("min-h-11 min-w-0 flex-1 break-words [overflow-wrap:anywhere] py-1 text-left text-sm font-semibold leading-snug hover:text-primary focus-visible:rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-10", terminal && "line-through text-muted-foreground")}>
                       <span className="line-clamp-2">{task.title}</span>
                     </button>
                     <div className="shrink-0">{renderMenu(task, true)}</div>
